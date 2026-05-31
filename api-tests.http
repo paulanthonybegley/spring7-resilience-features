@@ -1,0 +1,45 @@
+### ── Spring 7 Resilience — API Test Suite ─────────────────────
+
+### Topic 1: @Retryable (basic)
+### Default retry: 3 maxRetries, 1s delay, all exceptions
+GET http://localhost:8080/demo/retryable/basic
+
+### Topic 2: @Retryable (configured)
+### includes=IllegalStateException, maxRetries=4, delay=100ms, multiplier=2, maxDelay=1s, jitter=10ms
+GET http://localhost:8080/demo/retryable/configured
+
+### Topic 3: @Retryable with MethodRetryPredicate
+### TransientFailurePredicate — retries only if message contains "transient"
+GET http://localhost:8080/demo/retryable/predicate
+
+### Topic 4: @Retryable on reactive methods (Mono/Flux)
+### @Retryable decorates reactive pipelines with Reactor's retry spec
+GET http://localhost:8080/demo/retryable/reactive
+
+### Topic 5: @ConcurrencyLimit (type-level & method-level)
+### class=5, method(logEvent)=3; 10 threads fire simultaneously
+GET http://localhost:8080/demo/concurrency-limit
+
+### Topic 6: Programmatic RetryTemplate (default policy)
+### Default RetryTemplate: maxRetries=3, delay=1s, all exceptions
+GET http://localhost:8080/demo/retry-template/basic
+
+### Topic 7: RetryPolicy builder API
+### Demonstrates: includes/excludes, predicate, exponential backoff, fixed delay
+GET http://localhost:8080/demo/retry-policy/builder
+
+### Topic 8: Custom RetryPolicy & BackOff strategy
+### RateLimitRetryPolicy implements RetryPolicy with FixedBackOff
+GET http://localhost:8080/demo/retry-policy/custom
+
+### Topic 9: RetryListener with RetryTemplate
+### Listeners react to beforeRetry/onRetrySuccess/onRetryFailure/onRetryPolicyExhaustion
+GET http://localhost:8080/demo/retry-listener
+
+### Topic 10: MethodRetryEvent tracking
+### @EventListener captures MethodRetryEvent published by @Retryable interceptor
+GET http://localhost:8080/demo/retry-events
+
+### Topic 2b: includes + excludes + predicate interaction
+### includes=RTE, excludes=ArithmeticException, predicate=TransientFailurePredicate
+GET http://localhost:8080/demo/retryable/excludes-demo
