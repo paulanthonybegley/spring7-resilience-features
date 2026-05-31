@@ -1,0 +1,299 @@
+Building Resilient Microservices with Spring Framework 7:
+A 90-Minute Hands-On Workshop
+
+by the author
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Whether you're dealing with flaky databases, unreliable third-party APIs, or the inevitable "it worked on my machine" syndrome, resilience isn't optional — it's structural. Spring Framework 7 introduces a unified resilience model that lets you handle failures declaratively, programmatically, or reactively.
+
+I recently ran this workshop at a meetup, and here's the full curriculum. All code is available on GitHub.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+BEFORE WE START
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+You'll need:
+- Java 17+ and Maven 3.9+
+- An IDE (VS Code, IntelliJ, or Eclipse)
+- curl for testing
+
+The key dependency change in Spring Boot 4: spring-boot-starter-aspectj replaces the old spring-boot-starter-aop. Also, Spring Boot 4.0.0 pins Spring Framework 7.0.1 by default — you'll want 7.0.7 for the full API (MethodRetryEvent, RetryState).
+
+A single annotation activates everything:
+
+@Configuration @EnableResilientMethods
+public class ResilienceConfig {}
+
+Without this, @Retryable and @ConcurrencyLimit are silently ignored. This is the most common setup mistake.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 1: @Retryable BASICS (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+A bare @Retryable annotation with no configuration gives you sensible defaults — three retries with one-second delays, catching every Throwable.
+
+@Service
+public class NotificationService {
+    private int attempts;
+    
+    @Retryable
+    public void sendBasic() {
+        attempts++;
+        if (attempts <= 3) throw new RuntimeException("timeout");
+        // succeeds on attempt 4
+    }
+}
+
+One-second delays feel glacial in practice. This is why bare defaults are rarely production-ready. But they show the mechanism clearly in a workshop setting.
+
+Note: @Retryable only works across bean boundaries. Calling sendBasic() from within the same class bypasses the AOP proxy. This trips up almost everyone the first time.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 2: CONFIGURED RETRY (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Real services need fine-grained control. Exponential backoff, jitter, and exception filtering turn a blunt instrument into a surgical tool.
+
+@Retryable(
+    includes = IllegalStateException.class,
+    maxRetries = 4,
+    delay = 100,
+    multiplier = 2,
+    maxDelay = 1000,
+    jitter = 10
+)
+
+This produces delays of roughly 100ms, 200ms, 400ms, then 800ms — each randomized by +/-10ms to prevent the thundering herd problem.
+
+The includes attribute is critical. Retrying an IllegalArgumentException is wasteful — the argument is permanently wrong. Retrying an IOException or a transient network error makes sense. Filtering at the annotation level keeps your business code clean.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 3: CUSTOM PREDICATES (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Sometimes exception type alone isn't enough. You need to inspect the message, the method, or runtime context. Spring 7 gives you MethodRetryPredicate:
+
+public class TransientFailurePredicate 
+        implements MethodRetryPredicate {
+    
+    public boolean shouldRetry(
+            Method method, Throwable throwable) {
+        String msg = throwable.getMessage();
+        return msg != null && msg.contains("transient");
+    }
+}
+
+The Method parameter is powerful — you can apply different rules per operation. A payment charge might have stricter retry criteria than a product catalog lookup, all within the same predicate.
+
+Workshop challenge: modify the predicate to block retries on any method whose name contains "delete". Destructive operations rarely benefit from automatic retry.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 4: REACTIVE RETRY (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+The same @Retryable annotation works on Mono and Flux return types. But there's a hidden trap — the interceptor applies Reactor's retry() operator, which re-subscribes to the existing publisher rather than re-invoking the method.
+
+The fix is Mono.defer() or Flux.defer():
+
+@Retryable(maxRetries = 3, delay = 50)
+public Mono<String> checkStock(String sku) {
+    return Mono.defer(() -> {
+        int attempt = counter.incrementAndGet();
+        if (attempt <= 2) 
+            return Mono.error(new RuntimeException("timeout"));
+        return Mono.just("IN_STOCK:" + sku);
+    });
+}
+
+Without defer(), the Mono.error() is created once and replayed on every retry subscription. The counter never advances. The method never progresses. This is the number one mistake with reactive retry.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 5: CONCURRENCY LIMITS (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Retry handles failures after they happen. Concurrency limits prevent failures by controlling load:
+
+@ConcurrencyLimit(5)
+public class AuditService {
+
+    @ConcurrencyLimit(3)
+    public void logEvent(String event) { }
+    
+    public void logAudit(String entry) { }
+}
+
+class-level limit of 5 applies to logAudit(). method-level limit of 3 overrides it for logEvent(). When the limit is exceeded, callers block — this is backpressure at the application level.
+
+Default policy is to block (semaphore-style). An alternative ThrottlePolicy.REJECT throws InvocationRejectedException immediately for fail-fast behavior.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 6: PROGRAMMATIC RetryTemplate (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Annotations work great when the whole method should be retried. But what if you need retry inside a method? Or on a non-Spring bean? Or conditionally based on runtime state?
+
+Enter RetryTemplate — the same engine used by @Retryable, now in your hands:
+
+RetryTemplate template = 
+    new RetryTemplate(RetryPolicy.withMaxRetries(3));
+
+String result = template.execute(new Retryable<>() {
+    public String execute() {
+        // retryable logic here
+        if (shouldFail()) throw new RuntimeException();
+        return "success";
+    }
+    public String getName() {
+        return "myOperation";
+    }
+});
+
+Two execution paths: execute() wraps the final failure in RetryException (preserving retry count), while invoke(Supplier) throws the original exception type directly.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 7: RetryPolicy BUILDER (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+The builder API provides a fluent, readable way to construct policies:
+
+RetryPolicy.builder()
+    .includes(IOException.class)
+    .excludes(FileNotFoundException.class)
+    .predicate(t -> t.getMessage().contains("retryable"))
+    .maxRetries(5)
+    .delay(Duration.ofMillis(100))
+    .multiplier(2.0)
+    .maxDelay(Duration.ofSeconds(2))
+    .jitter(Duration.ofMillis(20))
+    .build()
+
+Every method returns the builder for chaining. Build() validates and produces an immutable policy. This replaces the old XML-based configuration with type-safe, IDE-completable code.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 8: CUSTOM RetryPolicy (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Need retry logic that the builder can't express? Implement RetryPolicy directly:
+
+class RateLimitRetryPolicy implements RetryPolicy {
+    private final BackOff backOff;
+    
+    RateLimitRetryPolicy(int maxRetries, Duration window) {
+        this.backOff = new FixedBackOff(
+            window.toMillis(), maxRetries);
+    }
+    
+    public boolean shouldRetry(Throwable t) { 
+        return true;  // BackOff handles the limit
+    }
+    
+    public BackOff getBackOff() { return backOff; }
+}
+
+Pair it with any BackOff strategy — FixedBackOff for constant delays or ExponentialBackOff for increasing delays with configurable max interval, jitter, and max elapsed time.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+EXERCISE 9: RetryListener (10 min)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Observability is critical for resilience in production. RetryListener hooks into every phase of the retry lifecycle:
+
+template.setRetryListener(new RetryListener() {
+    public void beforeRetry(policy, callback) { }
+    public void onRetrySuccess(policy, cb, result) { }
+    public void onRetryFailure(policy, cb, error) { }
+    public void onRetryPolicyExhaustion(
+            policy, cb, exception) { 
+        // send alert: retry count exhausted
+    }
+});
+
+Spring also publishes MethodRetryEvent via the standard ApplicationEvent mechanism. Any @EventListener method can observe retries without coupling to the retry infrastructure:
+
+@EventListener
+public void onRetry(MethodRetryEvent event) {
+    log.warn("method={} failed with {}", 
+        event.getMethod().getName(),
+        event.getFailure().getMessage());
+}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+THE DECISION CHAIN
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+When an exception is thrown on a @Retryable method, the framework evaluates three filters in order:
+
+1. Includes — is this exception type eligible for retry?
+2. Excludes — is it explicitly excluded (even if it matches includes)?
+3. Predicate — does the custom predicate say yes?
+
+All three must pass for a retry to happen. This layered approach provides defense-in-depth: broad filtering at the type level, precise exclusion at the subtype level, and fine-grained control at the message/context level.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+QUICK REFERENCE
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Symptom → Likely cause → Fix
+
+@Retryable never retries → missing @EnableResilientMethods → add to @Configuration class
+
+@Retryable never retries → self-invocation (calling within same class) → move call to a separate bean
+
+@Retryable never retries → exception not in includes set → check includes / value attribute
+
+Reactive retry always fails → missing Mono.defer() / Flux.defer() → wrap logic in defer()
+
+RetryException has no getLastException() → Spring < 7.0.7 → set spring-framework.version to 7.0.7
+
+Thread.ofVirtual() compile error → Java < 21 → use new Thread() instead
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+KEY TAKEAWAYS
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+@EnableResilientMethods is the single switch that unlocks everything.
+
+@Retryable handles 80% of use cases with just a few lines of code. Paired with includes and exponential backoff, it's production-ready.
+
+Reactive retry requires Mono.defer() — without it, retry re-subscribes to the same error. This is the most common mistake in the reactive path.
+
+Programmatic RetryTemplate fills the gaps where annotations can't reach — inner methods, non-Spring beans, runtime-conditional logic.
+
+Listeners and events enable production observability without coupling business code to monitoring infrastructure.
+
+The decision chain — includes → excludes → predicate — provides defense-in-depth for retry decisions.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+The full project with all code, integration tests, Makefile, and API test file is available on GitHub.
+
+Feel free to use this workshop for your own meetup or team training. The content is structured as nine progressive exercises that build from basic annotation usage through custom policy implementation and production observability.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
